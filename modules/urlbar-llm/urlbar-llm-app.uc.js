@@ -758,14 +758,14 @@
 
             log("Web search triggered for query:", searchQuery);
             const startTime = Date.now();
-            const searchResults = await api.searchWeb(searchQuery, LIMITS.MAX_SEARCH_RESULTS, providerKey);
+            const searchResults = await api.searchWeb(searchQuery, LIMITS.MAX_SEARCH_RESULTS);
             
             if (searchResults && searchResults.length > 0) {
               // Update status - fetching content
               titleElement.innerHTML = '<span class="llm-status-line"><span class="llm-search-spinner"></span> Reading sources...</span>';
               
               // Fetch actual page content from search results (faster now)
-              const resultsWithContent = await api.fetchSearchResultsContent(searchResults, 3, providerKey);
+              const resultsWithContent = await api.fetchSearchResultsContent(searchResults, 3);
               
               // Store for source pills display
               searchResultsForDisplay = resultsWithContent;

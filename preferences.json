@@ -265,12 +265,18 @@
     "type": "string",
     "placeholder": "Enter your Ollama API key for web search",
     "defaultValue": "",
-    "description": "API key from ollama.com/settings/keys. Enables high-quality web search and page fetching via Ollama's cloud API. Works with all providers.",
+    "description": "API key from ollama.com/settings/keys. Used when Web Search Provider is Ollama. Draws on that account's usage credits.",
     "conditions": [
       {
         "if": {
           "property": "extension.urlbar-llm.enabled",
           "value": true
+        }
+      },
+      {
+        "if": {
+          "property": "extension.urlbar-llm.web-search-provider",
+          "value": "ollama"
         }
       }
     ]
@@ -306,12 +312,65 @@
     "label": "Enable Web Search",
     "type": "checkbox",
     "defaultValue": true,
-    "description": "Automatically search the web for current information when needed. Works with all providers (Mistral, OpenAI, OpenRouter, Gemini, Ollama).",
+    "description": "Automatically search the web for current information when needed. Works with all chat providers (Mistral, OpenAI, OpenRouter, Gemini, Ollama).",
     "conditions": [
       {
         "if": {
           "property": "extension.urlbar-llm.enabled",
           "value": true
+        }
+      }
+    ]
+  },
+  {
+    "property": "extension.urlbar-llm.web-search-provider",
+    "label": "Web Search Provider",
+    "type": "dropdown",
+    "defaultValue": "tavily",
+    "description": "Tavily returns page text in one call. Ollama uses your ollama.com web search credits.",
+    "options": [
+      {
+        "value": "tavily",
+        "label": "Tavily"
+      },
+      {
+        "value": "ollama",
+        "label": "Ollama"
+      }
+    ],
+    "conditions": [
+      {
+        "if": {
+          "property": "extension.urlbar-llm.enabled",
+          "value": true
+        }
+      },
+      {
+        "if": {
+          "property": "extension.urlbar-llm.web-search-enabled",
+          "value": true
+        }
+      }
+    ]
+  },
+  {
+    "property": "extension.urlbar-llm.tavily-web-search-api-key",
+    "label": "Tavily API Key",
+    "type": "string",
+    "placeholder": "tvly-...",
+    "defaultValue": "",
+    "description": "API key from tavily.com. Free accounts include 1,000 credits a month. A basic search costs 1 credit.",
+    "conditions": [
+      {
+        "if": {
+          "property": "extension.urlbar-llm.enabled",
+          "value": true
+        }
+      },
+      {
+        "if": {
+          "property": "extension.urlbar-llm.web-search-provider",
+          "value": "tavily"
         }
       }
     ]

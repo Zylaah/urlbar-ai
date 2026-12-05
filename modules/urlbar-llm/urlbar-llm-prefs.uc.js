@@ -22,8 +22,8 @@
     MAX_CACHE_SIZE: 50,               // Max cached search results
     BLUR_DELAY: 300,                  // ms before blur deactivates LLM mode
     FOCUS_RESTORE_DELAY: 100,         // ms before restoring focus after link click
-    DDG_TIMEOUT: 8000,                // DuckDuckGo request timeout (ms)
     OLLAMA_WEBSEARCH_TIMEOUT: 10000,  // Ollama web search API timeout (ms)
+    TAVILY_WEBSEARCH_TIMEOUT: 10000,  // Tavily search API timeout (ms)
     OLLAMA_WEBFETCH_TIMEOUT: 8000,    // Ollama web fetch API timeout (ms)
     PAGE_FETCH_TIMEOUT: 3500,         // Individual page content fetch timeout (ms)
     ALL_PAGES_FETCH_TIMEOUT: 4000,    // Total timeout for all page fetches (ms)
@@ -62,6 +62,7 @@
   // Ollama Web Search/Fetch API endpoints
   const OLLAMA_WEB_SEARCH_URL = "https://ollama.com/api/web_search";
   const OLLAMA_WEB_FETCH_URL = "https://ollama.com/api/web_fetch";
+  const TAVILY_WEB_SEARCH_URL = "https://api.tavily.com/search";
 
   // Configuration
   const CONFIG = {
@@ -103,6 +104,10 @@
     },
     ollamaWebSearch: {
       apiKey: "" // Ollama API key for web search (https://ollama.com/settings/keys)
+    },
+    webSearch: {
+      provider: "tavily",
+      tavilyApiKey: ""
     },
     defaultProvider: "ollama"
   };
@@ -197,6 +202,13 @@
     return getPref("extension.urlbar-llm.web-search-enabled", true);
   }
 
+  function getWebSearchProvider() {
+    const value = String(getPref("extension.urlbar-llm.web-search-provider", "tavily") || "tavily")
+      .trim()
+      .toLowerCase();
+    return value === "ollama" ? "ollama" : "tavily";
+  }
+
   function loadConfig() {
     // Check if enabled
     if (!isEnabled()) {
@@ -221,11 +233,17 @@
       "http://localhost:11434/api/chat"
     );
 
+    CONFIG.webSearch.provider = getWebSearchProvider();
+    CONFIG.webSearch.tavilyApiKey = (getPref(
+      "extension.urlbar-llm.tavily-web-search-api-key",
+      ""
+    ) || "").trim();
+
     // Load Ollama web search API key
-    CONFIG.ollamaWebSearch.apiKey = getPref(
+    CONFIG.ollamaWebSearch.apiKey = (getPref(
       "extension.urlbar-llm.ollama-web-search-api-key",
       ""
-    );
+    ) || "").trim();
   }
 
   window.urlbarLlmPrefs = {
@@ -235,6 +253,7 @@
     CONTEXT_SUMMARY_HEADER,
     OLLAMA_WEB_SEARCH_URL,
     OLLAMA_WEB_FETCH_URL,
+    TAVILY_WEB_SEARCH_URL,
     HISTORY_FILE_NAME,
     HISTORY_MAX_SESSIONS_PER_PROVIDER,
     HISTORY_MAX_MESSAGES_PER_SESSION,
@@ -250,6 +269,7 @@
     logError,
     isEnabled,
     isWebSearchEnabled,
+    getWebSearchProvider,
     loadConfig
   };
 })();

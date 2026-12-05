@@ -23,6 +23,7 @@
         CONTEXT_SUMMARY_HEADER,
         OLLAMA_WEB_SEARCH_URL,
         OLLAMA_WEB_FETCH_URL,
+        TAVILY_WEB_SEARCH_URL,
         HISTORY_FILE_NAME,
         HISTORY_MAX_SESSIONS_PER_PROVIDER,
         HISTORY_MAX_MESSAGES_PER_SESSION,
@@ -38,6 +39,7 @@
         logError,
         isEnabled,
         isWebSearchEnabled,
+        getWebSearchProvider,
         loadConfig
       } = deps.prefs;
       const state = deps.state;
@@ -412,115 +414,146 @@
 
 
       /**
-       * Web search using DuckDuckGo HTML
-       * In Firefox chrome context, we have elevated privileges and can fetch directly
+       * Web search via the provider chosen in settings: Tavily or Ollama.
        */
-      
-      // Search results cache (LRU-style with size limit)
+
       const searchCache = new Map();
 
       function cacheSet(key, value) {
-        // Evict oldest entry if at capacity
         if (searchCache.size >= LIMITS.MAX_CACHE_SIZE) {
           const oldestKey = searchCache.keys().next().value;
           searchCache.delete(oldestKey);
         }
         searchCache.set(key, value);
       }
-      
-      async function searchWeb(query, limit = LIMITS.MAX_SEARCH_RESULTS, providerKey = null) {
+
+      function webSearchEngine() {
+        const value = (getWebSearchProvider() || "tavily").toLowerCase();
+        return value === "ollama" ? "ollama" : "tavily";
+      }
+
+      async function searchWeb(query, limit = LIMITS.MAX_SEARCH_RESULTS) {
         if (!isWebSearchEnabled()) {
           return null;
         }
 
         const startTime = Date.now();
-        log('Searching for:', query);
-        
-        // Check cache first
-        const cacheKey = `${query}:${limit}`;
+        const engine = webSearchEngine();
+        log("Searching for:", query, "via", engine);
+
+        const cacheKey = `${engine}:${query}:${limit}`;
         const cached = searchCache.get(cacheKey);
         if (cached && Date.now() - cached.timestamp < LIMITS.CACHE_TTL) {
-          log('Using cached results for:', query);
+          log("Using cached results for:", query);
           return cached.results;
         }
 
         try {
-          const useOllamaSearch = providerKey === 'ollama' && hasOllamaWebSearchKey();
-          // Try Ollama Web Search API first (if API key is configured)
-          if (useOllamaSearch) {
-            const ollamaResults = await searchOllamaWeb(query, limit);
-            if (ollamaResults && ollamaResults.length > 0) {
-              cacheSet(cacheKey, { results: ollamaResults, timestamp: Date.now() });
-              log('Ollama web search completed in', Date.now() - startTime, 'ms, found', ollamaResults.length, 'results');
-              return ollamaResults;
-            }
-            log('Ollama web search failed, falling back to DuckDuckGo...');
-          }
+          const results = engine === "ollama"
+            ? await searchOllamaWeb(query, limit)
+            : await searchTavily(query, limit);
 
-          // Try DuckDuckGo HTML search (direct fetch - works in chrome context)
-          const results = await searchDuckDuckGoDirect(query, limit);
-          
           if (results && results.length > 0) {
-            // Cache results
             cacheSet(cacheKey, { results, timestamp: Date.now() });
-            log('Search completed in', Date.now() - startTime, 'ms, found', results.length, 'results');
+            log(engine, "web search completed in", Date.now() - startTime, "ms, found", results.length, "results");
             return results;
           }
-          
-          logWarn('All search methods failed');
-          return null;
 
+          logWarn("Web search returned no results from", engine);
+          return null;
         } catch (error) {
-          logError('Web search failed:', error);
+          logError("Web search failed:", error);
           return null;
         }
       }
-      
-      
+
+      function hasTavilyWebSearchKey() {
+        const key = CONFIG.webSearch && CONFIG.webSearch.tavilyApiKey;
+        return !!(key && String(key).trim().length > 0);
+      }
+
+      function mapSearchHit(hit, index) {
+        const text = String(hit.content || hit.title || "").replace(/\s+/g, " ").trim();
+        let source = "unknown";
+        try {
+          source = new URL(hit.url).hostname.replace(/^www\./, "");
+        } catch (e) { /* keep unknown */ }
+        return {
+          title: hit.title || "",
+          url: hit.url || "",
+          snippet: text || hit.title || "",
+          content: text,
+          source,
+          index
+        };
+      }
+
       /**
-       * Direct DuckDuckGo search using XMLHttpRequest
-       * XMLHttpRequest in chrome context bypasses CORS restrictions
+       * Tavily Search API. search_depth "basic" is 1 credit.
+       * https://docs.tavily.com/documentation/api-reference/endpoint/search
        */
-      async function searchDuckDuckGoDirect(query, limit = LIMITS.MAX_SEARCH_RESULTS) {
-        return new Promise((resolve) => {
-          const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-          log('Fetching DuckDuckGo:', url);
-          
-          const xhr = new XMLHttpRequest();
-          xhr.timeout = LIMITS.DDG_TIMEOUT;
-          
-          xhr.onload = function() {
-            if (xhr.status === 200) {
-              const html = xhr.responseText;
-              log('Got DuckDuckGo HTML, length:', html.length);
-              
-              if (html && html.length > 1000 && html.includes('result')) {
-                const results = parseDuckDuckGoHTML(html, limit);
-                resolve(results.length > 0 ? results : null);
-              } else {
-                logWarn('DuckDuckGo returned invalid response');
-                resolve(null);
-              }
+      async function searchTavily(query, limit = LIMITS.MAX_SEARCH_RESULTS) {
+        if (!hasTavilyWebSearchKey()) {
+          logWarn("No Tavily API key configured");
+          return null;
+        }
+
+        try {
+          log("Searching with Tavily:", query);
+
+          const response = await Promise.race([
+            fetch(TAVILY_WEB_SEARCH_URL, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${CONFIG.webSearch.tavilyApiKey.trim()}`
+              },
+              body: JSON.stringify({
+                query,
+                max_results: Math.min(Math.max(limit, 1), 10),
+                search_depth: "basic",
+                include_answer: false,
+                include_raw_content: false
+              })
+            }),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error("Tavily web search timeout")), LIMITS.TAVILY_WEBSEARCH_TIMEOUT)
+            )
+          ]);
+
+          if (!response.ok) {
+            let detail = "";
+            try {
+              detail = (await response.text()).slice(0, 180);
+            } catch (e) { /* body already consumed or empty */ }
+            if (response.status === 401) {
+              logWarn("Tavily web search HTTP 401: API key was rejected.");
+            } else if (response.status === 429 || response.status === 432 || response.status === 433) {
+              logWarn("Tavily web search HTTP", response.status, ": credit or rate limit.", detail);
             } else {
-              logWarn('DuckDuckGo HTTP error:', xhr.status);
-              resolve(null);
+              logWarn("Tavily web search HTTP error:", response.status, detail);
             }
-          };
-          
-          xhr.onerror = function() {
-            logWarn('DuckDuckGo request error');
-            resolve(null);
-          };
-          
-          xhr.ontimeout = function() {
-            logWarn('DuckDuckGo request timeout');
-            resolve(null);
-          };
-          
-          xhr.open('GET', url, true);
-          xhr.setRequestHeader('Accept', 'text/html,application/xhtml+xml');
-          xhr.send();
-        });
+            return null;
+          }
+
+          const data = await response.json();
+          const rows = Array.isArray(data.results) ? data.results : [];
+          const results = rows
+            .slice(0, limit)
+            .map((row, i) => mapSearchHit(row, i + 1))
+            .filter((row) => row.url && row.title);
+
+          if (results.length > 0) {
+            log("Tavily web search found", results.length, "results");
+            return results;
+          }
+
+          logWarn("Tavily web search returned no results");
+          return null;
+        } catch (error) {
+          logWarn("Tavily web search failed:", error.message);
+          return null;
+        }
       }
       
       /**
@@ -562,7 +595,11 @@
           ]);
 
           if (!response.ok) {
-            logWarn('Ollama web search HTTP error:', response.status);
+            if (response.status === 402) {
+              logWarn('Ollama web search HTTP 402: this API key has no web-search credits left. POST https://ollama.com/api/web_search is unchanged. Check the balance for this key, or wait for the monthly reset.');
+            } else {
+              logWarn('Ollama web search HTTP error:', response.status);
+            }
             return null;
           }
 
@@ -627,7 +664,11 @@
           ]);
 
           if (!response.ok) {
-            logWarn('Ollama web fetch HTTP error:', response.status, 'for', url);
+            if (response.status === 402) {
+              logWarn('Ollama web fetch HTTP 402: this API key has no web-fetch credits left. Falling back to a local page fetch.');
+            } else {
+              logWarn('Ollama web fetch HTTP error:', response.status, 'for', url);
+            }
             return null;
           }
 
@@ -658,199 +699,6 @@
           logWarn('Ollama web fetch failed for', url, ':', error.message);
           return null;
         }
-      }
-
-      /**
-       * Parse DuckDuckGo HTML to extract search results
-       * Uses multiple selector strategies for robustness (inspired by Hana)
-       */
-      function parseDuckDuckGoHTML(html, limit) {
-        try {
-          const parser = new DOMParser();
-          const doc = parser.parseFromString(html, 'text/html');
-          
-          let results = [];
-          
-          // Strategy 1: Try standard result container selectors
-          const resultSelectors = [
-            'div.results_links_deep',
-            'div.result',
-            'div[data-result]',
-            '.result',
-            '.web-result'
-          ];
-          
-          for (const selector of resultSelectors) {
-            const elements = doc.querySelectorAll(selector);
-            if (elements.length > 0) {
-              log('Found', elements.length, 'results with selector:', selector);
-              
-              for (const el of elements) {
-                if (results.length >= limit) break;
-                
-                const result = parseResultElement(el);
-                if (result && !results.some(r => r.url === result.url)) {
-                  results.push({ ...result, index: results.length + 1 });
-                }
-              }
-              
-              if (results.length > 0) break; // Use first successful selector
-            }
-          }
-          
-          // Strategy 2: If no results, try finding links with uddg parameter
-          if (results.length === 0) {
-            log('Trying uddg link extraction...');
-            const uddgLinks = doc.querySelectorAll('a[href*="uddg="]');
-            
-            for (const link of uddgLinks) {
-              if (results.length >= limit) break;
-              
-              let url = cleanDDGUrl(link.getAttribute('href') || '');
-              if (!url.startsWith('http') || url.includes('duckduckgo.com')) continue;
-              
-              const title = link.textContent.trim();
-              if (!title || title.length < 5) continue;
-              if (results.some(r => r.url === url)) continue;
-              
-              try {
-                results.push({
-                  title,
-                  url,
-                  snippet: title,
-                  source: new URL(url).hostname.replace('www.', ''),
-                  index: results.length + 1
-                });
-              } catch (e) { }
-            }
-          }
-          
-          // Sort by relevance (longer snippets = more relevant)
-          results.sort((a, b) => (b.snippet?.length || 0) - (a.snippet?.length || 0));
-          
-          log('Parsed', results.length, 'results from DuckDuckGo');
-          return results.slice(0, limit);
-          
-        } catch (error) {
-          logError('Failed to parse DuckDuckGo HTML:', error);
-          return [];
-        }
-      }
-      
-      /**
-       * Parse a single result element using multiple selector strategies
-       */
-      function parseResultElement(el) {
-        try {
-          // Try multiple title selectors
-          const titleSelectors = [
-            'a.result__a',
-            '.result__title a',
-            'h3 a',
-            '.title a',
-            'a[data-testid="result-title-a"]'
-          ];
-          
-          let title = '';
-          let linkEl = null;
-          
-          for (const selector of titleSelectors) {
-            linkEl = el.querySelector(selector);
-            if (linkEl) {
-              title = linkEl.textContent.trim();
-              if (title) break;
-            }
-          }
-          
-          if (!title || !linkEl) return null;
-          
-          // Get URL
-          let url = linkEl.getAttribute('href') || '';
-          url = cleanDDGUrl(url);
-          
-          if (!url.startsWith('http') || url.includes('duckduckgo.com')) {
-            return null;
-          }
-          
-          // Try multiple snippet selectors
-          const snippetSelectors = [
-            'a.result__snippet',
-            '.result__snippet',
-            '.snippet',
-            '.result__body'
-          ];
-          
-          let snippet = '';
-          for (const selector of snippetSelectors) {
-            const snippetEl = el.querySelector(selector);
-            if (snippetEl) {
-              snippet = snippetEl.textContent.trim();
-              if (snippet) break;
-            }
-          }
-          
-          // Use title as fallback snippet
-          if (!snippet) snippet = title;
-          
-          // Quality check
-          if (title.length < 3 || url.length < 10) {
-            return null;
-          }
-          
-          return {
-            title,
-            url,
-            snippet,
-            source: new URL(url).hostname.replace('www.', '')
-          };
-          
-        } catch (e) {
-          return null;
-        }
-      }
-      
-      /**
-       * Clean DuckDuckGo redirect URL to get actual target URL
-       */
-      function cleanDDGUrl(url) {
-        if (!url) return '';
-        
-        try {
-          // Handle //duckduckgo.com/l/?uddg= format
-          if (url.includes('duckduckgo.com/l/?uddg=') || url.includes('duckduckgo.com/l?uddg=')) {
-            const match = url.match(/uddg=([^&]+)/);
-            if (match) {
-              url = decodeURIComponent(match[1]);
-            }
-          } 
-          // Handle uddg= parameter anywhere
-          else if (url.includes('uddg=')) {
-            const match = url.match(/uddg=([^&]+)/);
-            if (match) {
-              url = decodeURIComponent(match[1]);
-            }
-          }
-          // Handle kh= parameter (another DDG redirect format)
-          else if (url.includes('kh=') && url.includes('duckduckgo')) {
-            const match = url.match(/kh=([^&]+)/);
-            if (match) {
-              url = decodeURIComponent(match[1]);
-            }
-          }
-          
-          // Ensure URL is properly decoded
-          if (url.includes('%')) {
-            try {
-              url = decodeURIComponent(url);
-            } catch (e) {
-              // Already decoded or invalid
-            }
-          }
-        } catch (e) {
-          logWarn('Error cleaning URL:', e);
-        }
-        
-        return url;
       }
 
       /**
@@ -1016,14 +864,21 @@
        * Fetch content from multiple search results in parallel
        * Optimized for speed - uses shorter timeouts and settles quickly
        */
-      async function fetchSearchResultsContent(searchResults, maxResults = LIMITS.MAX_FETCH_RESULTS, providerKey = null) {
+      async function fetchSearchResultsContent(searchResults, maxResults = LIMITS.MAX_FETCH_RESULTS) {
         const startTime = Date.now();
-        const useOllamaFetch = providerKey === 'ollama' && hasOllamaWebSearchKey();
-        log('Fetching content from', Math.min(searchResults.length, maxResults), 'pages...',
+        const slice = searchResults.slice(0, maxResults);
+        const alreadyHaveText = slice.length > 0 && slice.every((result) => result.content && result.content.length > 50);
+        if (alreadyHaveText) {
+          log("Search results already include page text, skipping fetch");
+          return slice.map((result, index) => ({ ...result, index: index + 1 }));
+        }
+
+        const useOllamaFetch = webSearchEngine() === "ollama" && hasOllamaWebSearchKey();
+        log('Fetching content from', slice.length, 'pages...',
             useOllamaFetch ? '(using Ollama web fetch)' : '(using local fetch)');
         
         // Use Promise.allSettled for faster results (don't wait for slow pages)
-        const fetchPromises = searchResults.slice(0, maxResults).map(async (result, index) => {
+        const fetchPromises = slice.map(async (result, index) => {
           // Try Ollama web fetch first, fall back to local fetch
           let content = null;
           if (useOllamaFetch) {
@@ -1157,13 +1012,11 @@
         queryNeedsWebSearchLLM,
         cacheSet,
         searchWeb,
-        searchDuckDuckGoDirect,
+        hasTavilyWebSearchKey,
+        searchTavily,
         hasOllamaWebSearchKey,
         searchOllamaWeb,
         fetchPageContentOllama,
-        parseDuckDuckGoHTML,
-        parseResultElement,
-        cleanDDGUrl,
         fetchPageContent,
         extractMainContentSimple,
         fetchSearchResultsContent,
