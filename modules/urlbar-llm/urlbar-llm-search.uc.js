@@ -183,6 +183,29 @@
         return q.length >= 2 ? q : "";
       }
 
+      const MONTH_WORD = /\b(?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b/gi;
+
+      /**
+       * The query model copies today's date into the string. Tavily is already current.
+       * Drop years and month names the user did not write.
+       */
+      function stripUnaskedTime(query, userQuery) {
+        const user = userQuery || "";
+        let q = query;
+        if (!/\b20\d{2}\b/.test(user)) {
+          q = q.replace(/\b20\d{2}\s*[–—-]\s*20\d{2}\b/g, " ");
+          q = q.replace(/\b20\d{2}\b/g, " ");
+        }
+        MONTH_WORD.lastIndex = 0;
+        if (!MONTH_WORD.test(user)) {
+          MONTH_WORD.lastIndex = 0;
+          q = q.replace(MONTH_WORD, " ");
+        }
+        MONTH_WORD.lastIndex = 0;
+        q = q.replace(/\s*[–—-]\s*/g, " ").replace(/\s+/g, " ").trim();
+        return q.length >= 2 ? q : query;
+      }
+
       function buildSearchQueryCacheKey(apiHistory, userQuery) {
         const recent = (apiHistory || []).slice(-LIMITS.SEARCH_QUERY_CONTEXT_MESSAGES);
         const payload = JSON.stringify({
@@ -275,15 +298,16 @@
               "Use the conversation context to resolve pronouns and follow-ups (e.g. \"du coup\", \"that\", \"it\"). " +
               "Include proper nouns, technical terms, and disambiguation. " +
               "Prefer keywords over full sentences. Write the query in the user's language. " +
-              "If they ask for the latest or recent news, search current events as of today's date. " +
-              "Do not add a year, an election, or any event they did not name. " +
+              "The date above is for you only. Never write a year, a month, or a date into the query unless the user wrote that time. " +
+              "For latest news, write the topic plus one news word in their language, such as actualités or latest news. " +
+              "Do not add an election or any event they did not name. " +
               "Reply with ONLY the search query — no quotes, no explanation, no markdown."
           },
           {
             role: "user",
             content: transcript
-              ? `Today's date: ${today}\n\nConversation so far:\n${transcript}\n\nLatest user message:\n${userQuery}\n\nSearch query:`
-              : `Today's date: ${today}\n\nUser message:\n${userQuery}\n\nSearch query:`
+              ? `Conversation so far:\n${transcript}\n\nLatest user message:\n${userQuery}\n\nSearch query:`
+              : `User message:\n${userQuery}\n\nSearch query:`
           }
         ];
 
@@ -298,9 +322,13 @@
             LIMITS.SEARCH_QUERY_GEN_TIMEOUT_MS,
             signal
           );
-          const query = sanitizeSearchQuery(raw);
+          const cleaned = sanitizeSearchQuery(raw);
+          const query = stripUnaskedTime(cleaned, userQuery);
           if (!query) {
             throw new Error("empty search query from model");
+          }
+          if (query !== cleaned) {
+            log("Dropped unasked dates from search query:", cleaned, "→", query);
           }
           log("Generated search query:", query, transcript ? "(with context)" : "(no prior context)");
           cacheSearchQueryGen(cacheKey, query);
