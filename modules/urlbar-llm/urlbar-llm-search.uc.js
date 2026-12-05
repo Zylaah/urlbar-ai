@@ -264,22 +264,26 @@
 
         const priorMessages = (apiHistory || []).slice(0, -1).slice(-LIMITS.SEARCH_QUERY_CONTEXT_MESSAGES);
         const transcript = formatTranscriptForSearchQuery(priorMessages);
+        const today = new Date().toISOString().slice(0, 10);
 
         const prompt = [
           {
             role: "system",
             content:
               "You write concise web search queries for a search engine. " +
+              `Today's date is ${today}. ` +
               "Use the conversation context to resolve pronouns and follow-ups (e.g. \"du coup\", \"that\", \"it\"). " +
               "Include proper nouns, technical terms, and disambiguation. " +
-              "Prefer keywords over full sentences. Match the user's language when it helps results. " +
+              "Prefer keywords over full sentences. Write the query in the user's language. " +
+              "If they ask for the latest or recent news, search current events as of today's date. " +
+              "Do not add a year, an election, or any event they did not name. " +
               "Reply with ONLY the search query — no quotes, no explanation, no markdown."
           },
           {
             role: "user",
             content: transcript
-              ? `Conversation so far:\n${transcript}\n\nLatest user message:\n${userQuery}\n\nSearch query:`
-              : `User message:\n${userQuery}\n\nSearch query:`
+              ? `Today's date: ${today}\n\nConversation so far:\n${transcript}\n\nLatest user message:\n${userQuery}\n\nSearch query:`
+              : `Today's date: ${today}\n\nUser message:\n${userQuery}\n\nSearch query:`
           }
         ];
 
@@ -300,7 +304,6 @@
           }
           log("Generated search query:", query, transcript ? "(with context)" : "(no prior context)");
           cacheSearchQueryGen(cacheKey, query);
-          state.lastSessionSearchQuery = query;
           return query;
         } catch (err) {
           if (err.name === "AbortError") {
